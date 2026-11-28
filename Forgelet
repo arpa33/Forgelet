@@ -1,0 +1,406 @@
+
+#!/usr/bin/env python3
+"""
+FORGELET
+Professional GitHub Repository Automation Tool
+
+Features:
+- Create GitHub repositories through the REST API
+- Generate README, LICENSE, and .gitignore
+- Initialize local Git repositories
+- Create the initial commit
+- Configure the remote origin
+- Push projects to GitHub automatically
+
+Requirements:
+- Python 3.9+
+- Git installed and available in PATH
+- GitHub Personal Access Token
+"""
+
+import os
+import sys
+import json
+import argparse
+import subprocess
+import urllib.request
+import urllib.error
+from pathlib import Path
+from datetime import datetime
+
+
+VERSION = "1.0.0"
+API_URL = "https://api.github.com"
+
+
+class ForgeletError(Exception):
+    """Custom application exception."""
+    pass
+
+
+class GitHubClient:
+    """Handles GitHub API communication."""
+
+    def __init__(self, token):
+        self.token = token
+
+    def request(self, endpoint, method="GET", payload=None):
+        url = f"{API_URL}{endpoint}"
+
+        data = None
+        if payload is not None:
+            data = json.dumps(payload).encode("utf-8")
+
+        request = urllib.request.Request(
+            url,
+            data=data,
+            method=method,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {self.token}",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "Content-Type": "application/json",
+                "User-Agent": "Forgelet-Automation"
+            }
+        )
+
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.loads(response.read().decode("utf-8"))
+
+        except urllib.error.HTTPError as error:
+            message = error.read().decode("utf-8", errors="replace")
+            try:
+                details = json.loads(message).get("message", message)
+            except json.JSONDecodeError:
+                details = message
+
+            raise ForgeletError(
+                f"GitHub API error ({error.code}): {details}"
+            ) from error
+
+        except urllib.error.URLError as error:
+            raise ForgeletError(
+                f"Network connection failed: {error.reason}"
+            ) from error
+
+    def get_user(self):
+        return self.request("/user")
+
+    def create_repository(self, name, description, private):
+        payload = {
+            "name": name,
+            "description": description,
+            "private": private,
+            "auto_init": False,
+            "has_issues": True,
+            "has_projects": True,
+            "has_wiki": False
+        }
+
+        return self.request(
+            "/user/repos",
+            method="POST",
+            payload=payload
+        )
+
+
+class Forgelet:
+    """Main repository automation engine."""
+
+    def __init__(self, args):
+        self.args = args
+        self.project_dir = Path(args.name).resolve()
+
+        self.token = os.environ.get("GITHUB_TOKEN")
+        if not self.token:
+            raise ForgeletError(
+                "GITHUB_TOKEN environment variable is not configured."
+            )
+
+        self.client = GitHubClient(self.token)
+
+    def run_command(self, command, cwd=None):
+        print(f"[EXEC] {' '.join(command)}")
+
+        try:
+            subprocess.run(
+                command,
+                cwd=cwd,
+                check=True,
+                text=True
+            )
+        except subprocess.CalledProcessError as error:
+            raise ForgeletError(
+                f"Command failed with exit code {error.returncode}"
+            ) from error
+        except FileNotFoundError as error:
+            raise ForgeletError(
+                f"Required executable not found: {command[0]}"
+            ) from error
+
+    def create_files(self):
+        print("[1/5] Generating project structure...")
+
+        self.project_dir.mkdir(parents=True, exist_ok=False)
+
+        readme = f"""# {self.args.name}
+
+{self.args.description}
+
+## Overview
+
+This repository is maintained with Forgelet.
+
+## Features
+
+- Clean and maintainable project structure
+- Version-controlled development
+- GitHub integration
+- Documentation-first workflow
+
+## Getting Started
+
+Clone the repository:
+
+```bash
+git clone https://github.com/{self.username}/{self.args.name}.git
+```
+
+Navigate to the project:
+
+```bash
+cd {self.args.name}
+```
+
+## Project Structure
+
+```text
+{self.args.name}/
+├── README.md
+├── LICENSE
+└── .gitignore
+```
+
+## Contributing
+
+Contributions, suggestions, and improvements are welcome.
+
+## License
+
+This project is licensed under the MIT License.
+"""
+
+        gitignore = """# Operating System
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.env.*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Logs
+*.log
+logs/
+
+# Build artifacts
+build/
+dist/
+"""
+
+        license_text = f"""MIT License
+
+Copyright (c) {datetime.now().year} {self.username}
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files, to deal in the Software
+without restriction, including without limitation the rights to use, copy,
+modify, merge, publish, distribute, sublicense, and/or sell copies.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+"""
+
+        files = {
+            "README.md": readme,
+            ".gitignore": gitignore,
+            "LICENSE": license_text
+        }
+
+        for filename, content in files.items():
+            (self.project_dir / filename).write_text(
+                content,
+                encoding="utf-8"
+            )
+
+        print("[OK] Project files generated.")
+
+    def create_github_repository(self):
+        print("[2/5] Creating GitHub repository...")
+
+        repository = self.client.create_repository(
+            name=self.args.name,
+            description=self.args.description,
+            private=self.args.private
+        )
+
+        self.remote_url = repository["clone_url"]
+
+        print(f"[OK] Repository created: {repository['html_url']}")
+
+    def initialize_git(self):
+        print("[3/5] Initializing Git...")
+
+        self.run_command(
+            ["git", "init", "-b", "main"],
+            cwd=self.project_dir
+        )
+
+        self.run_command(
+            ["git", "config", "user.name", self.username],
+            cwd=self.project_dir
+        )
+
+        self.run_command(
+            ["git", "config", "user.email", self.email],
+            cwd=self.project_dir
+        )
+
+        self.run_command(
+            ["git", "add", "."],
+            cwd=self.project_dir
+        )
+
+        self.run_command(
+            [
+                "git",
+                "commit",
+                "-m",
+                "Initial commit: project setup"
+            ],
+            cwd=self.project_dir
+        )
+
+        print("[OK] Git repository initialized.")
+
+    def configure_remote(self):
+        print("[4/5] Configuring remote origin...")
+
+        self.run_command(
+            ["git", "remote", "add", "origin", self.remote_url],
+            cwd=self.project_dir
+        )
+
+        print("[OK] Remote origin configured.")
+
+    def push_repository(self):
+        print("[5/5] Publishing repository...")
+
+        self.run_command(
+            ["git", "push", "-u", "origin", "main"],
+            cwd=self.project_dir
+        )
+
+        print("[SUCCESS] Repository published successfully!")
+
+    def execute(self):
+        print("\n" + "=" * 55)
+        print("                 FORGELET")
+        print("       GitHub Repository Automation")
+        print("=" * 55)
+
+        user = self.client.get_user()
+
+        self.username = user["login"]
+        self.email = self.args.email or (
+            f"{user['id']}+{self.username}@users.noreply.github.com"
+        )
+
+        print(f"\nGitHub Account: {self.username}")
+        print(f"Project: {self.args.name}")
+        print(f"Visibility: {'Private' if self.args.private else 'Public'}")
+
+        if self.project_dir.exists():
+            raise ForgeletError(
+                f"Directory already exists: {self.project_dir}"
+            )
+
+        self.create_files()
+        self.create_github_repository()
+        self.initialize_git()
+        self.configure_remote()
+        self.push_repository()
+
+        print("\n" + "=" * 55)
+        print("             FORGELET COMPLETED")
+        print("=" * 55)
+        print(f"Repository: https://github.com/{self.username}/{self.args.name}")
+        print(f"Local Path: {self.project_dir}")
+        print("\nYour project is now live on GitHub.")
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        prog="forgelet",
+        description="Professional GitHub Repository Automation Tool"
+    )
+
+    parser.add_argument(
+        "name",
+        help="Name of the GitHub repository"
+    )
+
+    parser.add_argument(
+        "-d", "--description",
+        default="A professionally structured software project.",
+        help="Repository description"
+    )
+
+    parser.add_argument(
+        "--private",
+        action="store_true",
+        help="Create a private repository"
+    )
+
+    parser.add_argument(
+        "--email",
+        default=None,
+        help="Git commit author email"
+    )
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"Forgelet {VERSION}"
+    )
+
+    args = parser.parse_args()
+
+    try:
+        Forgelet(args).execute()
+
+    except ForgeletError as error:
+        print(f"\n[ERROR] {error}", file=sys.stderr)
+        sys.exit(1)
+
+    except KeyboardInterrupt:
+        print("\n[ABORTED] Operation cancelled.")
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()
+
+$env:GITHUB_TOKEN="YOUR_GITHUB_TOKEN"
+python forgelet.py my-awesome-project --description "My professional software project"
+python forgelet.py my-awesome-project --private
